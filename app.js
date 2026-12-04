@@ -9,6 +9,44 @@ const PREFS = [
 ];
 const PNAME = Object.fromEntries(PREFS.map(p => [p.id, p.name]));
 PNAME.other = "九州外";
+
+/* 区分: 一宮の国名、神話ゆかり、社名から分かる系統 */
+const ICHINOMIYA = {
+  "fukuoka:住吉神社": "筑前", "fukuoka:筥崎宮": "筑前", "fukuoka:高良大社": "筑後",
+  "oita:宇佐神宮": "豊前", "oita:柞原八幡宮": "豊後", "oita:西寒多神社": "豊後",
+  "saga:千栗八幡宮": "肥前", "saga:與止日女神社": "肥前", "kumamoto:阿蘇神社": "肥後",
+  "miyazaki:都農神社": "日向", "kagoshima:鹿児島神宮": "大隅",
+  "kagoshima:枚聞神社": "薩摩", "kagoshima:新田神社": "薩摩",
+  "nagasaki:天手長男神社": "壱岐", "nagasaki:海神神社": "対馬"
+};
+const ICHI_MULTI = new Set(["筑前", "豊後", "肥前", "薩摩"]);
+const KUNI = ["筑前", "筑後", "豊前", "豊後", "肥前", "肥後", "日向", "大隅", "薩摩", "壱岐", "対馬"];
+const MYTH = new Set([
+  "miyazaki:高千穂神社", "miyazaki:天岩戸神社", "miyazaki:荒立神社", "miyazaki:くし觸神社",
+  "kagoshima:霧島神宮", "miyazaki:鵜戸神宮", "miyazaki:青島神社", "miyazaki:江田神社",
+  "miyazaki:宮崎神宮", "miyazaki:狭野神社", "miyazaki:都万神社", "kagoshima:鹿児島神宮"
+]);
+const CATS = [["ichi", "一宮"], ["myth", "神話ゆかり"], ["hachiman", "八幡"], ["tenjin", "天神"], ["inari", "稲荷"], ["suwa", "諏訪"]];
+const TAGNAME = Object.fromEntries(CATS);
+function tagsOf(s) {
+  const n = s.n0 || s.n, k = s.p + ":" + n, t = [];
+  if (ICHINOMIYA[k]) t.push("ichi");
+  if (MYTH.has(k)) t.push("myth");
+  if (/八幡|八旛/.test(n)) t.push("hachiman");
+  if (/天満|天神/.test(n)) t.push("tenjin");
+  if (/稲荷/.test(n)) t.push("inari");
+  if (/諏訪/.test(n)) t.push("suwa");
+  return t;
+}
+const ichiOf = s => ICHINOMIYA[s.p + ":" + (s.n0 || s.n)] || null;
+function bearingText(a, b, c, d) {
+  const r = Math.PI / 180, dl = (d - b) * r;
+  const y = Math.sin(dl) * Math.cos(c * r), x = Math.cos(a * r) * Math.sin(c * r) - Math.sin(a * r) * Math.cos(c * r) * Math.cos(dl);
+  const deg = (Math.atan2(y, x) / r + 360) % 360;
+  return ["北", "北東", "東", "南東", "南", "南西", "西", "北西"][Math.round(deg / 45) % 8];
+}
+function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* 保存できない環境 */ } }
 const NS = "http://www.w3.org/2000/svg";
 const KX = Math.cos(32.3 * Math.PI / 180), SC = 200;
 const proj = (lon, lat) => [(lon - 128.3) * KX * SC, (34.8 - lat) * SC];
@@ -53,6 +91,12 @@ function dist(a, b, c, d) {
 const fmtDist = m => m < 1000 ? `${Math.round(m / 10) * 10}m` : `${(m / 1000).toFixed(m < 10000 ? 1 : 0)}km`;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
+/* nullやfalseを文字として出さずに子要素を足す */
+function app(parent, ...kids) {
+  for (const c of kids.flat()) { if (c == null || c === false) continue; parent.append(c.nodeType ? c : document.createTextNode(c)); }
+  return parent;
+}
+
 let toastTimer = 0;
 function toast(msg) {
   const t = $("#toast");
@@ -65,12 +109,13 @@ function toast(msg) {
 let db;
 function openDB() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open("kyushu-shrine", 1);
+    const r = indexedDB.open("kyushu-shrine", 2);
     r.onupgradeneeded = () => {
       const d = r.result;
-      d.createObjectStore("visits", { keyPath: "id", autoIncrement: true });
-      d.createObjectStore("shrines", { keyPath: "id" });
-      d.createObjectStore("overrides", { keyPath: "id" });
+      if (!d.objectStoreNames.contains("visits")) d.createObjectStore("visits", { keyPath: "id", autoIncrement: true });
+      if (!d.objectStoreNames.contains("shrines")) d.createObjectStore("shrines", { keyPath: "id" });
+      if (!d.objectStoreNames.contains("overrides")) d.createObjectStore("overrides", { keyPath: "id" });
+      if (!d.objectStoreNames.contains("edits")) d.createObjectStore("edits", { keyPath: "id" });
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
@@ -91,9 +136,9 @@ const dbDel = (s, k) => idb(s, "readwrite", st => st.delete(k));
 
 /* ===== データ ===== */
 SHRINES.forEach(s => { s.id = s.p + ":" + s.n + ":" + s.c; });
-let userShrines = [], visits = [], overrides = {};
+let userShrines = [], visits = [], overrides = {}, edits = {}, route = [];
 let ALL = [], BYID = new Map(), VBY = new Map();
-const st = { pref: "all", q: "", sel: null, view: "map", me: null };
+const st = { pref: "all", q: "", sel: null, view: "map", me: null, filter: "all", cat: "all", trail: false, year: "all", expand: null, album: "all" };
 
 function rebuildAll() {
   ALL = SHRINES.map(s => {
@@ -101,7 +146,18 @@ function rebuildAll() {
     return o ? { ...s, lat: o.lat, lon: o.lon, r: 0, moved: true } : { ...s };
   }).concat(userShrines.map(u => ({ ...u, mine: true })));
   BYID = new Map();
-  for (const s of ALL) { const [x, y] = proj(s.lon, s.lat); s.x = x; s.y = y; BYID.set(s.id, s); }
+  for (const s of ALL) {
+    s.n0 = s.n;
+    const e = edits[s.id];
+    if (e) {
+      if (e.n) s.n = e.n;
+      if (e.c) s.c = e.c;
+      if (e.d) s.d = e.d;
+      s.deity = e.deity || ""; s.benefit = e.benefit || ""; s.memo = e.memo || ""; s.edited = true;
+    }
+    s.tags = tagsOf(s);
+    const [x, y] = proj(s.lon, s.lat); s.x = x; s.y = y; BYID.set(s.id, s);
+  }
   visits.sort((a, b) => b.ts - a.ts);
   VBY = new Map();
   for (const v of visits) { if (!VBY.has(v.shrineId)) VBY.set(v.shrineId, []); VBY.get(v.shrineId).push(v); }
@@ -145,7 +201,7 @@ function guessPref(lat, lon) {
 
 /* ===== 地図の描画 ===== */
 const svg = $("#map");
-const gPrefs = $("#prefs"), gLabels = $("#labels"), gPins = $("#pins"), gMe = $("#me");
+const gPrefs = $("#prefs"), gLabels = $("#labels"), gPins = $("#pins"), gMe = $("#me"), gTrail = $("#trail");
 let vb = { ...BASE }, raf = 0;
 const labelEls = {};
 
@@ -190,17 +246,72 @@ function renderPins() {
   }
   syncPins();
   apply();
+  renderExtras();
 }
 function syncPins() {
   for (const s of ALL) {
     const g = pinEls.get(s.id); if (!g) continue;
-    g.classList.toggle("hide", st.pref !== "all" && s.p !== st.pref);
+    const okPref = st.pref === "all" || s.p === st.pref;
+    g.classList.toggle("hide", !okPref || (!passFilter(s) && s.id !== st.sel));
     g.classList.toggle("sel", s.id === st.sel);
     if (s.id === st.sel) gPins.appendChild(g);
   }
   gPrefs.querySelectorAll(".pref").forEach(p => p.classList.toggle("dim", st.pref !== "all" && p.dataset.p !== st.pref));
   PREFS.forEach(p => labelEls[p.id].classList.toggle("hide", st.pref !== "all" && p.id !== st.pref));
 }
+
+/* 絞り込み(訪問の状態と区分) */
+const VF = [["all", "すべて"], ["todo", "未訪問"], ["done", "訪問済み"], ["photo", "写真あり"]];
+function passFilter(s) {
+  const vs = visitsOf(s.id);
+  if (st.filter === "todo" && vs.length) return false;
+  if (st.filter === "done" && !vs.length) return false;
+  if (st.filter === "photo" && !vs.some(v => v.photo)) return false;
+  if (st.cat !== "all" && !(s.tags || []).includes(st.cat)) return false;
+  return true;
+}
+function renderFilters() {
+  for (const [id, withTrail] of [["fbar-map", true], ["fbar-list", false]]) {
+    const box = $("#" + id); if (!box) continue;
+    box.textContent = "";
+    box.append(h("div", { class: "seg4" }, VF.map(([k, n]) =>
+      h("button", { type: "button", "aria-pressed": String(st.filter === k), text: n, onclick: () => { st.filter = k; filterChanged(); } }))));
+    const sel = h("select", { class: "mini", "aria-label": "区分", onchange: e => { st.cat = e.target.value; filterChanged(); } },
+      h("option", { value: "all", text: "区分: すべて" }), CATS.map(([k, n]) => h("option", { value: k, text: n })));
+    sel.value = st.cat;
+    box.append(sel);
+    if (withTrail) {
+      box.append(h("button", { class: "mini tog", type: "button", "aria-pressed": String(st.trail), text: "足あと", onclick: () => { st.trail = !st.trail; renderTrail(); renderFilters(); } }));
+      if (st.trail) {
+        const years = [...new Set(visits.map(v => new Date(v.ts).getFullYear()))].sort((a, b) => b - a);
+        const ys = h("select", { class: "mini", "aria-label": "年", onchange: e => { st.year = e.target.value; renderTrail(); } },
+          h("option", { value: "all", text: "全期間" }), years.map(y => h("option", { value: String(y), text: y + "年" })));
+        ys.value = st.year;
+        box.append(ys);
+      }
+    }
+  }
+}
+function filterChanged() { syncPins(); renderFilters(); if (st.view === "list") renderList(); }
+
+/* 足あと(訪れた順の線)とルート(これから行く順の点線) */
+function renderTrail() {
+  gTrail.textContent = "";
+  const line = (pts, cls) => el("path", { class: cls, d: "M" + pts.map(p => p[0].toFixed(1) + " " + p[1].toFixed(1)).join("L") }, gTrail);
+  if (st.trail) {
+    const list = visits.filter(v => st.year === "all" || String(new Date(v.ts).getFullYear()) === st.year).slice().sort((a, b) => a.ts - b.ts);
+    const pts = []; let last = null;
+    for (const v of list) {
+      if (v.shrineId === last) continue;
+      last = v.shrineId;
+      const s = BYID.get(v.shrineId); if (s) pts.push([s.x, s.y]);
+    }
+    if (pts.length > 1) line(pts, "trail");
+  }
+  const rp = route.map(id => BYID.get(id)).filter(Boolean);
+  if (rp.length > 1) line(rp.map(s => [s.x, s.y]), "route");
+}
+function renderExtras() { renderTrail(); renderBanner(); updateRouteBtn(); renderFilters(); }
 function ppu() {
   const r = svg.getBoundingClientRect();
   return Math.min(r.width / vb.w, r.height / vb.h) || 0.7;
@@ -374,16 +485,31 @@ function renderDetail() {
   const s = BYID.get(st.sel);
   if (!s) { box.append(h("p", { class: "empty", text: "地図の印を押すと、神社の詳細が出ます。ドラッグで動かし、2本指で拡大できます。" })); return; }
   const vs = visitsOf(s.id);
-  const photos = vs.filter(v => v.thumb).slice(0, 8);
-  box.append(
+  const shown = st.expand === s.id ? vs : vs.slice(0, 3);
+  const tagNodes = (s.tags || []).map(t => {
+    if (t === "ichi") { const k = ichiOf(s); return h("span", { class: "tag ichi", text: `一宮（${k}国${ICHI_MULTI.has(k) ? "・諸説あり" : ""}）` }); }
+    return h("span", { class: "tag", text: TAGNAME[t] });
+  });
+  const inRoute = route.includes(s.id);
+  app(box,
     h("h2", { text: s.n }),
     h("p", { class: "where", text: PNAME[s.p] + (s.c ? "・" + s.c : "") }),
+    tagNodes.length ? h("div", { class: "tags" }, tagNodes) : null,
     s.d ? h("p", { class: "note", text: s.d }) : null,
+    s.deity ? h("p", { class: "meta" }, h("b", { text: "御祭神" }), s.deity) : null,
+    s.benefit ? h("p", { class: "meta" }, h("b", { text: "ご利益" }), s.benefit) : null,
+    s.memo ? h("p", { class: "meta" }, h("b", { text: "メモ" }), s.memo) : null,
     vs.length ? h("p", { class: "vis", text: `訪問 ${vs.length}回・最後 ${fmt(vs[0].ts)}` }) : h("p", { class: "vis none", text: "まだ訪れていません" }),
-    photos.length ? h("div", { class: "strip" }, photos.map(v => h("button", { class: "th", type: "button", "aria-label": "写真を開く", onclick: () => openViewer(v.id) }, h("img", { src: blobURL("t", v), alt: "" })))) : null,
+    shown.length ? h("div", { class: "vlist" }, shown.map(v =>
+      h("button", { class: "vrow", type: "button", onclick: () => openViewer(v.id) },
+        v.thumb ? h("img", { src: blobURL("t", v), alt: "" }) : h("span", { class: "noimg" }),
+        h("span", { class: "vt" }, h("span", { class: "d", text: fmt(v.ts) + (v.kind === "goshuin" ? "　御朱印" : "") }), v.note ? h("span", { class: "n", text: v.note }) : null)))) : null,
+    vs.length > 3 && st.expand !== s.id ? h("button", { class: "btn small vmore", type: "button", text: `すべて見る（${vs.length}件）`, onclick: () => { st.expand = s.id; renderDetail(); } }) : null,
     h("div", { class: "actions" },
       h("button", { class: "btn primary", type: "button", onclick: () => openSheet(s.id), text: "ここで記録" }),
       h("a", { class: "btn", target: "_blank", rel: "noopener", href: `https://www.google.com/maps/search/?api=1&query=${s.lat},${s.lon}`, text: "Googleマップ" }),
+      h("button", { class: "btn", type: "button", onclick: () => toggleRoute(s.id), text: inRoute ? "ルートから外す" : "ルートに追加" }),
+      h("button", { class: "btn small", type: "button", onclick: () => openEdit(s.id), text: "情報を編集" }),
       s.mine ? null : h("button", { class: "btn small", type: "button", onclick: () => fixPosition(s.id), text: "位置を現在地に直す" }),
       s.moved ? h("button", { class: "btn small", type: "button", onclick: () => resetPosition(s.id), text: "位置を元に戻す" }) : null,
       s.mine && !vs.length ? h("button", { class: "btn small danger", type: "button", onclick: () => removeShrine(s.id), text: "この神社を削除" }) : null
@@ -464,12 +590,16 @@ function renderAlbum() {
     box.append(h("div", { class: "empty-box", text: "まだ記録がありません。右下の「記録」から、訪れた神社の写真を残せます。" }));
     return;
   }
+  const list = visits.filter(v => st.album === "all" || v.kind === "goshuin");
+  box.append(h("div", { class: "fchips" }, [["all", "すべて"], ["goshuin", "御朱印"]].map(([k, n]) =>
+    h("button", { class: "chip", type: "button", "aria-pressed": String(st.album === k), onclick: () => { st.album = k; renderAlbum(); } }, h("span", { text: n })))));
+  if (!list.length) { box.append(h("div", { class: "empty-box", text: "御朱印の記録はまだありません。記録するときに「写真の種類」で御朱印を選べます。" })); return; }
   let month = "", grid = null;
-  for (const v of visits) {
+  for (const v of list) {
     const d = new Date(v.ts), m = `${d.getFullYear()}年${d.getMonth() + 1}月`;
     if (m !== month) { month = m; box.append(h("h3", { class: "mh", text: m })); grid = h("div", { class: "grid" }); box.append(grid); }
     const s = BYID.get(v.shrineId);
-    const name = s ? s.n : "（削除された神社）";
+    const name = (s ? s.n : "（削除された神社）") + (v.kind === "goshuin" ? "（御朱印）" : "");
     grid.append(v.thumb
       ? h("button", { class: "cell", type: "button", "aria-label": name + " " + fmt(v.ts), onclick: () => openViewer(v.id) },
           h("img", { src: blobURL("t", v), alt: "", loading: "lazy" }), h("span", { class: "cap", text: name }))
@@ -478,13 +608,55 @@ function renderAlbum() {
 }
 
 /* ===== 一覧 ===== */
+function badges() {
+  const out = [];
+  const done = new Set(visits.map(v => v.shrineId).filter(id => BYID.has(id))).size;
+  for (const n of [1, 5, 10, 25, 50, 100]) if (done >= n) out.push({ id: "n" + n, label: n === 1 ? "はじめての参拝" : `${n}社参拝` });
+  for (const p of PREFS) {
+    const l = ALL.filter(x => x.p === p.id); if (!l.length) continue;
+    const d = l.filter(x => visitsOf(x.id).length).length;
+    if (d / l.length >= 0.5) out.push({ id: "h" + p.id, label: p.name + " 半分" });
+    if (d === l.length) out.push({ id: "f" + p.id, label: p.name + " 制覇" });
+  }
+  const kn = KUNI.filter(k => ALL.some(x => ichiOf(x) === k && visitsOf(x.id).length)).length;
+  if (kn >= 1) out.push({ id: "i1", label: "一宮はじめ" });
+  if (kn >= 5) out.push({ id: "i5", label: "一宮5国" });
+  if (kn === KUNI.length) out.push({ id: "i11", label: "一宮めぐり達成" });
+  const gs = visits.filter(v => v.kind === "goshuin").length;
+  if (gs >= 1) out.push({ id: "g1", label: "御朱印はじめ" });
+  if (gs >= 10) out.push({ id: "g10", label: "御朱印10枚" });
+  return out;
+}
+function renderProgress() {
+  const box = $("#progress"); box.textContent = "";
+  const done = new Set(visits.map(v => v.shrineId).filter(id => BYID.has(id))).size;
+  const rows = PREFS.map(p => {
+    const l = ALL.filter(x => x.p === p.id), d = l.filter(x => visitsOf(x.id).length).length;
+    return h("div", { class: "pg" }, h("span", { text: p.name }), h("span", { class: "bar" }, h("i", { style: `width:${l.length ? Math.round(d / l.length * 100) : 0}%` })), h("span", { class: "pc", text: `${d}/${l.length}` }));
+  });
+  const kuni = KUNI.map(k => {
+    const got = ALL.some(x => ichiOf(x) === k && visitsOf(x.id).length);
+    return h("span", { class: "kuni" + (got ? " on" : ""), text: k + (got ? " 済" : "") });
+  });
+  const kn = kuni.filter(e => e.classList.contains("on")).length;
+  const bs = badges();
+  const goal = [1, 5, 10, 25, 50, 100].find(n => n > done);
+  box.append(h("div", { class: "card" },
+    h("h3", { text: "県ごとの進み具合" }), rows,
+    h("p", { class: "sub", text: `一宮（${kn}/${KUNI.length}国）` }), h("div", { class: "chipset" }, kuni),
+    h("p", { class: "sub", text: `バッジ（${bs.length}）` }),
+    bs.length ? h("div", { class: "chipset" }, bs.map(b => h("span", { class: "bdg", text: b.label }))) : h("p", { class: "next", text: "記録するとバッジがもらえます。" }),
+    goal ? h("p", { class: "next", text: `次は${goal}社参拝まで、あと${goal - done}社です。` }) : null,
+    h("p", { class: "next", text: "一宮は国ごとに諸説あります。区分は社名などにもとづく目安です。" })));
+}
 function renderList() {
+  renderProgress();
   const box = $("#list"); box.textContent = "";
   const q = st.q.trim();
   const groups = PREFS.map(p => p.id).concat("other");
   let any = false;
   for (const pid of groups) {
-    const items = ALL.filter(s => s.p === pid && (!q || (s.n + s.c + PNAME[s.p] + (s.d || "")).includes(q)));
+    const items = ALL.filter(s => s.p === pid && passFilter(s) && (!q || (s.n + s.c + PNAME[s.p] + (s.d || "")).includes(q)));
     if (!items.length) continue;
     any = true;
     const done = items.filter(s => visitsOf(s.id).length).length;
@@ -598,13 +770,17 @@ function startLocate() {
 function stopLocate() { if (rec && rec.watch != null) { navigator.geolocation.clearWatch(rec.watch); rec.watch = null; } }
 
 function openSheet(presetId) {
-  rec = { mode: "near", shrineId: presetId || null, preset: !!presetId, touched: !!presetId, prefTouched: false, photo: null, gps: null, locErr: null, watch: null, key: "" };
+  rec = { mode: "near", kind: "photo", shrineId: presetId || null, preset: !!presetId, touched: !!presetId, prefTouched: false, photo: null, gps: null, locErr: null, watch: null, key: "" };
   const sh = $("#sheet");
   sh.textContent = "";
   const R = rec.ui = {};
   R.loc = h("div", { class: "loc" });
   R.photoBox = h("div", { class: "photos" });
   R.warn = h("p", { class: "warn", hidden: true });
+  R.kindSeg = h("div", { class: "seg" },
+    R.kPhoto = h("button", { type: "button", text: "風景・社殿", "aria-pressed": "true", onclick: () => setKind("photo") }),
+    R.kGo = h("button", { type: "button", text: "御朱印", "aria-pressed": "false", onclick: () => setKind("goshuin") }));
+  const setKind = k => { rec.kind = k; R.kPhoto.setAttribute("aria-pressed", String(k === "photo")); R.kGo.setAttribute("aria-pressed", String(k === "goshuin")); };
   R.seg = h("div", { class: "seg" },
     R.bNear = h("button", { type: "button", text: "登録済みの神社", onclick: () => { rec.mode = "near"; rec.touched = true; refreshRec(true); } }),
     R.bNew = h("button", { type: "button", text: "新しい神社", onclick: () => { rec.mode = "new"; rec.touched = true; refreshRec(true); } }));
@@ -624,10 +800,10 @@ function openSheet(presetId) {
   sh.append(
     h("h2", { id: "sheet-title", text: "訪問を記録" }),
     h("div", { class: "row" }, h("span", { class: "lab", text: "位置" }), R.loc),
-    h("div", { class: "row" }, h("span", { class: "lab", text: "写真" }), R.photoBox, R.warn),
+    h("div", { class: "row" }, h("span", { class: "lab", text: "写真" }), R.photoBox, R.warn, h("span", { class: "lab", text: "写真の種類" }), R.kindSeg),
     h("div", { class: "row" }, R.seg),
     R.nearBox, R.newBox,
-    h("div", { class: "row" }, h("label", { for: "r-note", text: "メモ" }), R.note),
+    h("div", { class: "row" }, h("label", { for: "r-note", text: "メモ・願い事" }), R.note),
     h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "キャンセル", onclick: closeSheet }), R.save)
   );
   $("#backdrop").hidden = false; sh.hidden = false;
@@ -717,6 +893,7 @@ async function saveRec() {
   if (!rec || rec.busy) return;
   const R = rec.ui, pos = effPos();
   let shrineId, ns = null;
+  const bBefore = new Set(badges().map(b => b.id));
   if (rec.mode === "near") {
     shrineId = R.sel.value;
     if (!shrineId) return toast("神社を選んでください");
@@ -730,7 +907,7 @@ async function saveRec() {
   const note = R.note.value.trim();
   if (!rec.photo && !note && !confirm("写真もメモもありません。訪問だけを記録しますか？")) return;
   const v = {
-    shrineId, note,
+    shrineId, note, kind: rec.kind,
     ts: rec.photo && rec.photo.exif && rec.photo.exif.ts ? rec.photo.exif.ts : Date.now(),
     lat: pos ? pos.lat : null, lon: pos ? pos.lon : null, acc: pos ? pos.acc : null, src: pos ? pos.src : "none",
     photo: rec.photo ? rec.photo.full : null, thumb: rec.photo ? rec.photo.thumb : null
@@ -752,10 +929,172 @@ async function saveRec() {
   st.pref = "all";
   renderChips();
   requestAnimationFrame(() => { clampVB(); selectShrine(shrineId, true); });
-  toast(ns ? "新しい神社を登録しました" : "記録しました");
+  const gained = badges().filter(b => !bBefore.has(b.id));
+  toast((ns ? "新しい神社を登録しました" : "記録しました") + (gained.length ? "　バッジ: " + gained.map(b => b.label).join("、") : ""));
 }
 /* 右下の「記録」は今いる場所から神社を探す。特定の神社から始めるときは詳細の「ここで記録」 */
 $("#fab").addEventListener("click", () => openSheet(null));
+
+/* ===== 近くの未訪問・ルート・情報の編集 ===== */
+function openPanel(title, nodes, opts = {}) {
+  rec = null;
+  const sh = $("#sheet"); sh.textContent = "";
+  app(sh, h("h2", { id: "sheet-title", text: title }), ...nodes,
+    opts.noClose ? null : h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "閉じる", onclick: closeSheet })));
+  $("#backdrop").hidden = false; sh.hidden = false; sh.scrollTop = 0;
+  pushOv();
+}
+const panelOpen = () => !$("#sheet").hidden;
+function jumpTo(id) { closeSheet(); setTimeout(() => showOnMap(id), 60); }
+
+async function openNearby() {
+  const body = h("div", {});
+  openPanel("近くの未訪問神社", [body]);
+  body.append(h("p", { class: "hint", text: "現在地を取得中…" }));
+  try {
+    const p = await getPosition();
+    if (!panelOpen()) return;
+    const lat = p.coords.latitude, lon = p.coords.longitude;
+    const list = ALL.filter(s => !visitsOf(s.id).length).map(s => ({ s, d: dist(lat, lon, s.lat, s.lon) })).sort((a, b) => a.d - b.d).slice(0, 12);
+    body.textContent = "";
+    if (!list.length) { body.append(h("p", { class: "hint", text: "未訪問の神社はありません。" })); return; }
+    body.append(
+      h("p", { class: "hint", text: `現在地から近い順です（精度 ±${Math.round(p.coords.accuracy)}m）。直線の距離です。` }),
+      h("div", { class: "group" }, list.map(({ s, d }) =>
+        h("div", { class: "item" },
+          h("span", { class: "tx" }, h("span", { class: "t", text: s.n }), h("span", { class: "s", text: `${bearingText(lat, lon, s.lat, s.lon)}へ ${fmtDist(d)}・${s.c}` })),
+          h("span", { class: "btns" },
+            h("button", { class: "btn", type: "button", text: "地図", onclick: () => jumpTo(s.id) }),
+            h("button", { class: "btn", type: "button", text: route.includes(s.id) ? "追加済み" : "ルートに追加", disabled: route.includes(s.id), onclick: e => { toggleRoute(s.id, true); e.target.textContent = "追加済み"; e.target.disabled = true; } }))))));
+  } catch (e) {
+    if (!panelOpen()) return;
+    body.textContent = "";
+    body.append(h("p", { class: "warn", text: locErr(e) }), h("button", { class: "btn", type: "button", text: "もう一度", onclick: openNearby }));
+  }
+}
+$("#b-near").addEventListener("click", openNearby);
+
+/* ルート */
+function loadRoute() { try { route = JSON.parse(lsGet("shrine-route") || "[]").filter(Boolean); } catch (e) { route = []; } }
+function saveRoute() { lsSet("shrine-route", JSON.stringify(route)); renderTrail(); updateRouteBtn(); }
+function updateRouteBtn() { const n = route.filter(id => BYID.has(id)).length; $("#route-n").textContent = n ? `（${n}）` : ""; }
+function toggleRoute(id, quiet) {
+  const i = route.indexOf(id);
+  if (i >= 0) route.splice(i, 1); else route.push(id);
+  saveRoute(); renderDetail();
+  if (!quiet) toast(i >= 0 ? "ルートから外しました" : "ルートに追加しました");
+}
+const routeOpts = { mode: "driving", fromHere: true };
+function gmapsURL(stops) {
+  const q = s => `${s.lat.toFixed(6)},${s.lon.toFixed(6)}`;
+  const use = stops.slice(0, routeOpts.fromHere ? 10 : 11);
+  if (!use.length) return "";
+  const dest = use[use.length - 1];
+  let origin = null, wps = use.slice(0, -1);
+  if (!routeOpts.fromHere) { origin = use[0]; wps = use.slice(1, -1); }
+  let u = "https://www.google.com/maps/dir/?api=1&destination=" + q(dest) + "&travelmode=" + routeOpts.mode;
+  if (origin) u += "&origin=" + q(origin);
+  if (wps.length) u += "&waypoints=" + wps.map(q).join("%7C");
+  return u;
+}
+function moveRoute(i, d) { const j = i + d; if (j < 0 || j >= route.length) return; [route[i], route[j]] = [route[j], route[i]]; saveRoute(); openRoute(); }
+async function sortRoute() {
+  let start = null;
+  try { const p = await getPosition({ timeout: 10000 }); start = { lat: p.coords.latitude, lon: p.coords.longitude }; }
+  catch (e) { toast("現在地が取れないので、最初の神社から並べます"); }
+  const rest = route.map(id => BYID.get(id)).filter(Boolean), out = [];
+  let cur = start;
+  if (!cur && rest.length) { cur = rest.shift(); out.push(cur); }
+  while (rest.length) {
+    let bi = 0, bd = Infinity;
+    rest.forEach((s, i) => { const d = dist(cur.lat, cur.lon, s.lat, s.lon); if (d < bd) { bd = d; bi = i; } });
+    cur = rest.splice(bi, 1)[0]; out.push(cur);
+  }
+  route = out.map(s => s.id); saveRoute(); renderDetail();
+  if (panelOpen()) openRoute();
+}
+function showRouteOnMap() {
+  const rp = route.map(id => BYID.get(id)).filter(Boolean); if (!rp.length) return;
+  closeSheet();
+  setTimeout(() => {
+    goView("map"); st.pref = "all"; renderChips(); syncPins();
+    const x0 = Math.min(...rp.map(s => s.x)), x1 = Math.max(...rp.map(s => s.x)), y0 = Math.min(...rp.map(s => s.y)), y1 = Math.max(...rp.map(s => s.y));
+    requestAnimationFrame(() => animateTo(fitBox({ x: x0, y: y0, w: Math.max(x1 - x0, 60), h: Math.max(y1 - y0, 60) }, 40)));
+  }, 60);
+}
+function openRoute() {
+  route = route.filter(id => BYID.has(id));
+  const stops = route.map(id => BYID.get(id));
+  const nodes = [];
+  if (!stops.length) nodes.push(h("p", { class: "hint", text: "まだ行き先がありません。神社の詳細か「近くの未訪問」で「ルートに追加」を押してください。" }));
+  else {
+    let total = 0; for (let i = 1; i < stops.length; i++) total += dist(stops[i - 1].lat, stops[i - 1].lon, stops[i].lat, stops[i].lon);
+    const modeSel = h("select", { class: "mini", "aria-label": "移動手段", onchange: e => { routeOpts.mode = e.target.value; openRoute(); } },
+      h("option", { value: "driving", text: "車" }), h("option", { value: "walking", text: "徒歩" }), h("option", { value: "transit", text: "電車・バス" }));
+    modeSel.value = routeOpts.mode;
+    const url = gmapsURL(stops);
+    nodes.push(
+      h("p", { class: "hint", text: `${stops.length}か所・神社どうしの直線距離の合計は約${fmtDist(total)}です。` }),
+      h("div", { class: "group" }, stops.map((s, i) =>
+        h("div", { class: "item rt" },
+          h("span", { class: "no", text: String(i + 1) }),
+          h("span", { class: "tx" }, h("span", { class: "t", text: s.n }), h("span", { class: "s", text: PNAME[s.p] + "・" + s.c })),
+          h("span", { class: "btns" },
+            h("button", { class: "btn", type: "button", "aria-label": "上へ", text: "↑", disabled: i === 0, onclick: () => moveRoute(i, -1) }),
+            h("button", { class: "btn", type: "button", "aria-label": "下へ", text: "↓", disabled: i === stops.length - 1, onclick: () => moveRoute(i, 1) }),
+            h("button", { class: "btn", type: "button", text: "外す", onclick: () => { route.splice(i, 1); saveRoute(); renderDetail(); openRoute(); } }))))),
+      h("div", { class: "opts" }, modeSel,
+        h("label", {}, h("input", { type: "checkbox", id: "rt-here", checked: routeOpts.fromHere, onchange: e => { routeOpts.fromHere = e.target.checked; openRoute(); } }), "現在地から出発")),
+      stops.length > (routeOpts.fromHere ? 10 : 11) ? h("p", { class: "hint", text: "Googleマップに渡せるのは経由地9か所までなので、最初の10か所だけ渡します。" }) : null,
+      h("div", { class: "actions" },
+        h("button", { class: "btn", type: "button", text: "近い順に並べる", onclick: sortRoute }),
+        h("button", { class: "btn", type: "button", text: "地図で見る", onclick: showRouteOnMap })),
+      h("div", { class: "actions" },
+        h("a", { class: "btn primary", target: "_blank", rel: "noopener", href: url, text: "Googleマップで開く" }),
+        h("button", { class: "btn danger", type: "button", text: "ルートを空にする", onclick: () => { if (confirm("ルートを空にしますか？")) { route = []; saveRoute(); renderDetail(); openRoute(); } } })));
+  }
+  openPanel("ルート", nodes);
+}
+$("#b-route").addEventListener("click", openRoute);
+
+/* 神社の情報の編集(名前・市町村・説明・御祭神・ご利益・メモ) */
+function openEdit(id) {
+  const s = BYID.get(id);
+  const base = SHRINES.find(x => x.id === id) || userShrines.find(x => x.id === id) || s;
+  const F = {
+    n: h("input", { class: "field", id: "e-n", type: "text", value: s.n }),
+    c: h("input", { class: "field", id: "e-c", type: "text", value: s.c || "" }),
+    d: h("textarea", { class: "field", id: "e-d", text: s.d || "" }),
+    deity: h("input", { class: "field", id: "e-deity", type: "text", value: s.deity || "", placeholder: "例: 菅原道真" }),
+    benefit: h("input", { class: "field", id: "e-benefit", type: "text", value: s.benefit || "", placeholder: "例: 学業成就" }),
+    memo: h("textarea", { class: "field", id: "e-memo", text: s.memo || "", placeholder: "自分用のメモ" })
+  };
+  const row = (label, f, idn) => h("div", { class: "row" }, h("label", { for: idn, text: label }), f);
+  const save = async () => {
+    const n = F.n.value.trim(), c = F.c.value.trim(), d = F.d.value.trim();
+    if (!n) return toast("名前を入れてください");
+    const e = { id, n: n !== base.n ? n : "", c: c !== (base.c || "") ? c : "", d: d !== (base.d || "") ? d : "",
+      deity: F.deity.value.trim(), benefit: F.benefit.value.trim(), memo: F.memo.value.trim() };
+    try {
+      if (!e.n && !e.c && !e.d && !e.deity && !e.benefit && !e.memo) { delete edits[id]; await dbDel("edits", id); }
+      else { edits[id] = e; await dbPut("edits", e); }
+    } catch (err) { return toast("保存できませんでした"); }
+    closeSheet(); rebuildAll(); renderPins(); renderChips(); renderDetail(); toast("保存しました");
+  };
+  const reset = async () => {
+    if (!confirm("編集した内容をすべて元に戻しますか？")) return;
+    delete edits[id]; await dbDel("edits", id);
+    closeSheet(); rebuildAll(); renderPins(); renderChips(); renderDetail();
+  };
+  openPanel("神社の情報を編集", [
+    row("名前", F.n, "e-n"), row("市町村", F.c, "e-c"), row("説明", F.d, "e-d"),
+    row("御祭神", F.deity, "e-deity"), row("ご利益", F.benefit, "e-benefit"), row("メモ", F.memo, "e-memo"),
+    h("div", { class: "actions" },
+      h("button", { class: "btn", type: "button", text: "キャンセル", onclick: closeSheet }),
+      s.edited ? h("button", { class: "btn danger", type: "button", text: "元に戻す", onclick: reset }) : null,
+      h("button", { class: "btn primary", type: "button", text: "保存", onclick: save }))
+  ], { noClose: true });
+}
 
 /* ===== 写真ビューア ===== */
 function openViewer(vid) {
@@ -766,7 +1105,7 @@ function openViewer(vid) {
   vw.append(
     h("div", { class: "img" }, v.photo ? h("img", { src: blobURL("p", v), alt: "" }) : h("p", { text: "写真はありません" })),
     h("div", { class: "meta" },
-      h("h3", { text: s ? s.n : "（削除された神社）" }),
+      h("h3", { text: (s ? s.n : "（削除された神社）") + (v.kind === "goshuin" ? "　御朱印" : "") }),
       h("p", { text: fmt(v.ts) + (s ? "　" + PNAME[s.p] + (s.c ? "・" + s.c : "") : "") }),
       v.lat != null ? h("p", { text: `${srcLabel}: 北緯${v.lat.toFixed(5)} 東経${v.lon.toFixed(5)}` + (v.acc ? `（±${Math.round(v.acc)}m）` : "") }) : null,
       v.note ? h("p", { text: v.note }) : null,
@@ -799,7 +1138,7 @@ function blobToDataURL(b) { return new Promise((res, rej) => { const r = new Fil
 async function exportData() {
   toast("バックアップを作っています…");
   try {
-    const out = { app: "kyushu-shrine-map", version: 1, exported: new Date().toISOString(), shrines: userShrines, overrides: Object.values(overrides), visits: [] };
+    const out = { app: "kyushu-shrine-map", version: 1, exported: new Date().toISOString(), shrines: userShrines, overrides: Object.values(overrides), edits: Object.values(edits), visits: [] };
     for (const v of visits) {
       const { photo, thumb, ...rest } = v;
       out.visits.push({ ...rest, photoData: photo ? await blobToDataURL(photo) : null, thumbData: thumb ? await blobToDataURL(thumb) : null });
@@ -809,6 +1148,8 @@ async function exportData() {
     const a = h("a", { href: URL.createObjectURL(blob), download: name });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    lsSet("shrine-backup", JSON.stringify({ ts: Date.now(), count: visits.length }));
+    renderBanner();
     toast("バックアップを保存しました");
   } catch (e) { toast("バックアップを作れませんでした"); }
 }
@@ -819,6 +1160,7 @@ async function importData(file) {
     let addV = 0, addS = 0;
     for (const s of j.shrines || []) if (!userShrines.some(u => u.id === s.id)) { await dbPut("shrines", s); userShrines.push(s); addS++; }
     for (const o of j.overrides || []) { await dbPut("overrides", o); overrides[o.id] = o; }
+    for (const e of j.edits || []) { await dbPut("edits", e); edits[e.id] = e; }
     const have = new Set(visits.map(v => v.shrineId + "|" + v.ts));
     for (const x of j.visits || []) {
       if (have.has(x.shrineId + "|" + x.ts)) continue;
@@ -832,6 +1174,24 @@ async function importData(file) {
   } catch (e) { toast("読み込めませんでした: " + (e.message || "ファイルを確認してください")); }
 }
 $("#in-import").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; if (f) importData(f); });
+
+function lastBackup() { try { return JSON.parse(lsGet("shrine-backup") || "null"); } catch (e) { return null; } }
+function lastBackupText() { const b = lastBackup(); return b ? `${fmt(b.ts)}（記録${b.count}件）` : "まだありません"; }
+function renderBanner() {
+  const box = $("#banner"); box.textContent = ""; box.hidden = true;
+  if (!visits.length || Date.now() < (+lsGet("shrine-snooze") || 0)) return;
+  const b = lastBackup(), added = visits.length - (b ? b.count : 0);
+  const days = b ? Math.floor((Date.now() - b.ts) / 86400000) : null;
+  let msg = null;
+  if (!b && visits.length >= 3) msg = `まだバックアップがありません。記録が${visits.length}件あります。`;
+  else if (b && ((days >= 30 && added >= 1) || added >= 10)) msg = `最後のバックアップから${days}日、記録が${added}件増えています。`;
+  if (!msg) return;
+  box.hidden = false;
+  box.append(h("p", { text: msg + "スマホのデータは消えると戻せないので、保存をおすすめします。" }),
+    h("div", { class: "actions" },
+      h("button", { class: "btn primary small", type: "button", text: "今すぐ保存", onclick: exportData }),
+      h("button", { class: "btn small", type: "button", text: "あとで（7日間表示しない）", onclick: () => { lsSet("shrine-snooze", String(Date.now() + 7 * 86400000)); renderBanner(); } })));
+}
 
 async function renderSettings() {
   const box = $("#settings"); box.textContent = "";
@@ -849,7 +1209,8 @@ async function renderSettings() {
         h("dt", { text: "訪れた神社" }), h("dd", { text: `${visited}社` }),
         h("dt", { text: "写真" }), h("dd", { text: `${photos}枚` }),
         h("dt", { text: "追加した神社" }), h("dd", { text: `${userShrines.length}社` }),
-        h("dt", { text: "保存量" }), h("dd", { text: usage || "不明" }))),
+        h("dt", { text: "保存量" }), h("dd", { text: usage || "不明" }),
+        h("dt", { text: "最後のバックアップ" }), h("dd", { text: lastBackupText() }))),
     h("div", { class: "card" },
       h("h3", { text: "バックアップ" }),
       h("p", { text: "写真と記録はこの端末のブラウザの中にだけ保存されています。ブラウザのデータを消したり機種変更したりすると失われるので、ときどき保存してください。" }),
@@ -876,6 +1237,7 @@ function updateStat() {
     userShrines = await dbAll("shrines");
     visits = await dbAll("visits");
     for (const o of await dbAll("overrides")) overrides[o.id] = o;
+    for (const e of await dbAll("edits")) edits[e.id] = e;
   } catch (e) {
     toast("この環境では記録を保存できません（プライベートモードではないか確認してください）");
     db = null;
@@ -883,6 +1245,7 @@ function updateStat() {
   rebuildAll();
   renderChips();
   vb = targetVB("all");
+  loadRoute();
   renderPins();
   renderDetail();
   updateStat();
