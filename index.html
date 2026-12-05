@@ -13,7 +13,8 @@
 </head>
 <body>
 <div class="app">
-  <header class="top">
+  <header class="top" id="top">
+    <div class="slides" id="slides" aria-hidden="true"><img alt="" id="sl-a"><img alt="" id="sl-b"></div>
     <svg class="scene" viewBox="0 0 400 130" preserveAspectRatio="xMidYMax slice" aria-hidden="true" focusable="false">
       <defs>
         <linearGradient id="g-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s1"/><stop offset="1" class="s2"/></linearGradient>
@@ -43,7 +44,7 @@
         <rect x="300" y="72" width="7" height="58"/>
         <rect x="337" y="72" width="7" height="58"/>
       </g>
-      <rect y="100" width="400" height="30" fill="url(#g-fade)"/>
+      <rect class="fade" y="100" width="400" height="30" fill="url(#g-fade)"/>
     </svg>
     <h1>九州神社マップ</h1>
     <span class="stat" id="stat"></span>
@@ -134,6 +135,7 @@
 
 <input type="file" id="in-cam" accept="image/*" capture="environment" hidden>
 <input type="file" id="in-gal" accept="image/*" hidden>
+<input type="file" id="in-bg" accept="image/*" multiple hidden>
 <input type="file" id="in-import" accept="application/json,.json" hidden>
 
 <script src="shrines.js"></script>

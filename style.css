@@ -345,3 +345,24 @@ main { background-color: var(--bg); background-image: var(--wave); }
 .mapbox { background-image: var(--wave-sea); }
 .empty-box::before { content: ""; display: block; width: 56px; height: 44px; margin: 0 auto 10px; background: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2056%2044'%3E%3Cpath%20fill='%23c23a22'%20d='M2%208%20Q28%2015%2054%208%20L52%2015%20Q28%2021%204%2015%20Z'/%3E%3Crect%20x='8'%20y='17'%20width='40'%20height='4'%20fill='%23c23a22'/%3E%3Crect%20x='12'%20y='28'%20width='32'%20height='4'%20fill='%23c23a22'/%3E%3Crect%20x='13'%20y='20'%20width='5'%20height='24'%20fill='%23c23a22'/%3E%3Crect%20x='38'%20y='20'%20width='5'%20height='24'%20fill='%23c23a22'/%3E%3C/svg%3E") center / contain no-repeat; }
 .empty-box { text-align: center; }
+
+/* ===== 背景スライドショー ===== */
+.slides { position: absolute; inset: 0; z-index: 0; display: none; background: var(--sky1); }
+.slides img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 1.6s ease; }
+.slides img.on { opacity: 1; }
+.slides::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.55), rgba(0,0,0,.12) 60%, rgba(0,0,0,.25)); }
+.top.has-photo .slides { display: block; }
+.top.has-photo .scene > :not(defs):not(.fade) { display: none; }
+.scene { z-index: 1; }
+.top h1, .top .stat { z-index: 2; }
+.top.has-photo h1 { color: #fff; text-shadow: 0 1px 6px rgba(0,0,0,.6); }
+.top.has-photo .stat { color: rgba(255,255,255,.88); text-shadow: 0 1px 4px rgba(0,0,0,.6); }
+@media (prefers-reduced-motion: reduce) { .slides img { transition: none; } }
+.bgset { display: grid; gap: 10px; margin: 6px 0 10px; font-size: 14px; }
+.bgset label { display: flex; align-items: center; gap: 10px; min-height: 32px; }
+.bgset input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); flex: none; }
+.bgset select { font: inherit; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; min-height: 36px; }
+.bggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; margin: 8px 0; }
+.bggrid .bgi { position: relative; aspect-ratio: 4/3; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
+.bggrid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.bggrid button { position: absolute; top: 3px; right: 3px; width: 28px; height: 28px; border-radius: 50%; border: 0; background: rgba(0,0,0,.6); color: #fff; font-size: 16px; line-height: 1; }

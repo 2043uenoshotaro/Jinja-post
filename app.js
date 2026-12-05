@@ -109,13 +109,14 @@ function toast(msg) {
 let db;
 function openDB() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open("kyushu-shrine", 2);
+    const r = indexedDB.open("kyushu-shrine", 3);
     r.onupgradeneeded = () => {
       const d = r.result;
       if (!d.objectStoreNames.contains("visits")) d.createObjectStore("visits", { keyPath: "id", autoIncrement: true });
       if (!d.objectStoreNames.contains("shrines")) d.createObjectStore("shrines", { keyPath: "id" });
       if (!d.objectStoreNames.contains("overrides")) d.createObjectStore("overrides", { keyPath: "id" });
       if (!d.objectStoreNames.contains("edits")) d.createObjectStore("edits", { keyPath: "id" });
+      if (!d.objectStoreNames.contains("bgs")) d.createObjectStore("bgs", { keyPath: "id", autoIncrement: true });
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
@@ -916,7 +917,7 @@ async function saveRec() {
   try {
     if (ns) { await dbPut("shrines", ns); userShrines.push(ns); }
     v.id = await idb("visits", "readwrite", s => s.add(v));
-    visits.push(v);
+    visits.push(v); slideReload();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   } catch (e) {
     R.save.disabled = false;
@@ -1125,6 +1126,7 @@ async function deleteVisit(id) {
   await dbDel("visits", id);
   visits = visits.filter(x => x.id !== id);
   if (v) dropURLs(v);
+  slideReload();
   closeViewer();
   rebuildAll(); renderPins(); renderChips(); renderDetail(); updateStat();
   if (st.view === "album") renderAlbum();
@@ -1138,7 +1140,8 @@ function blobToDataURL(b) { return new Promise((res, rej) => { const r = new Fil
 async function exportData() {
   toast("バックアップを作っています…");
   try {
-    const out = { app: "kyushu-shrine-map", version: 1, exported: new Date().toISOString(), shrines: userShrines, overrides: Object.values(overrides), edits: Object.values(edits), visits: [] };
+    const out = { app: "kyushu-shrine-map", version: 1, exported: new Date().toISOString(), shrines: userShrines, overrides: Object.values(overrides), edits: Object.values(edits), visits: [], bgs: [] };
+    for (const b of bgs) out.bgs.push({ ts: b.ts, data: await blobToDataURL(b.blob) });
     for (const v of visits) {
       const { photo, thumb, ...rest } = v;
       out.visits.push({ ...rest, photoData: photo ? await blobToDataURL(photo) : null, thumbData: thumb ? await blobToDataURL(thumb) : null });
@@ -1169,6 +1172,14 @@ async function importData(file) {
       v.id = await idb("visits", "readwrite", s => s.add(v));
       visits.push(v); addV++;
     }
+    const haveBg = new Set(bgs.map(b => b.ts));
+    for (const x of j.bgs || []) {
+      if (haveBg.has(x.ts) || !x.data) continue;
+      const b = { ts: x.ts, blob: await (await fetch(x.data)).blob() };
+      b.id = await idb("bgs", "readwrite", s => s.add(b));
+      bgs.push(b);
+    }
+    slideReload();
     rebuildAll(); renderPins(); renderChips(); renderDetail(); updateStat(); renderSettings();
     toast(`読み込みました（記録 ${addV}件、神社 ${addS}件を追加）`);
   } catch (e) { toast("読み込めませんでした: " + (e.message || "ファイルを確認してください")); }
@@ -1211,6 +1222,7 @@ async function renderSettings() {
         h("dt", { text: "追加した神社" }), h("dd", { text: `${userShrines.length}社` }),
         h("dt", { text: "保存量" }), h("dd", { text: usage || "不明" }),
         h("dt", { text: "最後のバックアップ" }), h("dd", { text: lastBackupText() }))),
+    bgCard(),
     h("div", { class: "card" },
       h("h3", { text: "バックアップ" }),
       h("p", { text: "写真と記録はこの端末のブラウザの中にだけ保存されています。ブラウザのデータを消したり機種変更したりすると失われるので、ときどき保存してください。" }),
@@ -1230,6 +1242,84 @@ function updateStat() {
   $("#stat").textContent = `訪問 ${done} / ${total}社`;
 }
 
+/* ===== 背景スライドショー ===== */
+let bgs = [];
+const bgURL = new Map();
+function bgSrc(b) { let u = bgURL.get(b.id); if (!u) { u = URL.createObjectURL(b.blob); bgURL.set(b.id, u); } return u; }
+function bgCfg() {
+  let c = {};
+  try { c = JSON.parse(lsGet("shrine-bg") || "{}"); } catch (e) { /* 既定値を使う */ }
+  return { on: c.on !== false, visits: c.visits !== false, custom: c.custom !== false, sec: [5, 8, 15, 30].includes(c.sec) ? c.sec : 8 };
+}
+function bgSave(c) { lsSet("shrine-bg", JSON.stringify(c)); slideReload(); }
+let slideTimer = null, slidePool = [], slideLast = "", slideFront = "a";
+function slidePoolNow() {
+  const c = bgCfg(); if (!c.on) return [];
+  const out = [];
+  if (c.visits) for (const v of visits) if (v.photo && v.kind !== "goshuin") out.push(() => blobURL("p", v));
+  if (c.custom) for (const b of bgs) out.push(() => bgSrc(b));
+  return out;
+}
+function slideShow() {
+  const top = $("#top");
+  if (!slidePool.length) { top.classList.remove("has-photo"); return; }
+  let pick;
+  for (let i = 0; i < 5; i++) { pick = slidePool[Math.floor(Math.random() * slidePool.length)](); if (pick !== slideLast || slidePool.length < 2) break; }
+  slideLast = pick;
+  const nxt = $("#sl-" + (slideFront === "a" ? "b" : "a")), cur = $("#sl-" + slideFront);
+  const done = () => { top.classList.add("has-photo"); nxt.classList.add("on"); cur.classList.remove("on"); slideFront = slideFront === "a" ? "b" : "a"; };
+  nxt.onload = done; nxt.onerror = () => {}; nxt.src = pick;
+  if (nxt.complete && nxt.naturalWidth) done();
+}
+function slideReload() {
+  clearInterval(slideTimer); slideTimer = null;
+  slidePool = slidePoolNow();
+  if (!slidePool.length) { $("#top").classList.remove("has-photo"); $("#sl-a").classList.remove("on"); $("#sl-b").classList.remove("on"); return; }
+  slideShow();
+  if (slidePool.length > 1) slideTimer = setInterval(() => { if (!document.hidden) slideShow(); }, bgCfg().sec * 1000);
+}
+async function addBgs(files) {
+  let n = 0;
+  for (const f of files) {
+    try {
+      const bmp = await toBitmap(f);
+      const blob = await scaleTo(bmp, 1000, 0.78);
+      if (bmp.close) bmp.close();
+      const b = { ts: Date.now() + n, blob };
+      b.id = await idb("bgs", "readwrite", s => s.add(b));
+      bgs.push(b); n++;
+    } catch (e) { /* 読めない画像はとばす */ }
+  }
+  toast(n ? `背景に${n}枚追加しました` : "画像を読み込めませんでした");
+  slideReload(); if (st.view === "set") renderSettings();
+}
+async function delBg(id) {
+  await dbDel("bgs", id);
+  bgs = bgs.filter(b => b.id !== id);
+  const u = bgURL.get(id); if (u) { URL.revokeObjectURL(u); bgURL.delete(id); }
+  slideReload(); renderSettings();
+}
+$("#in-bg").addEventListener("change", e => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) addBgs(fs); });
+function bgCard() {
+  const c = bgCfg();
+  const chk = (key, label) => h("label", {}, h("input", { type: "checkbox", checked: c[key], onchange: e => { const n = bgCfg(); n[key] = e.target.checked; bgSave(n); } }), label);
+  const nv = visits.filter(v => v.photo && v.kind !== "goshuin").length;
+  return h("div", { class: "card" },
+    h("h3", { text: "背景のスライドショー" }),
+    h("p", { text: "ヘッダーに写真をランダムで流します。写真がないときは、いつもの絵になります。" }),
+    h("div", { class: "bgset" },
+      chk("on", "スライドショーを使う"),
+      chk("visits", `訪問で撮った写真を使う（${nv}枚）`),
+      chk("custom", `追加した背景画像を使う（${bgs.length}枚）`),
+      h("label", {}, "切り替え間隔",
+        h("select", { onchange: e => { const n = bgCfg(); n.sec = +e.target.value; bgSave(n); } },
+          [5, 8, 15, 30].map(s => h("option", { value: s, selected: s === c.sec, text: s + "秒" }))))),
+    bgs.length ? h("div", { class: "bggrid" }, bgs.map(b => h("div", { class: "bgi" },
+      h("img", { src: bgSrc(b), alt: "背景画像" }),
+      h("button", { type: "button", "aria-label": "この背景画像を削除", text: "×", onclick: () => { if (confirm("この背景画像を削除しますか？")) delBg(b.id); } })))) : null,
+    h("div", { class: "actions" }, h("button", { class: "btn", type: "button", text: "背景画像を追加", onclick: () => $("#in-bg").click() })));
+}
+
 /* ===== 起動 ===== */
 (async function init() {
   try {
@@ -1238,6 +1328,7 @@ function updateStat() {
     visits = await dbAll("visits");
     for (const o of await dbAll("overrides")) overrides[o.id] = o;
     for (const e of await dbAll("edits")) edits[e.id] = e;
+    bgs = await dbAll("bgs");
   } catch (e) {
     toast("この環境では記録を保存できません（プライベートモードではないか確認してください）");
     db = null;
@@ -1250,6 +1341,7 @@ function updateStat() {
   renderDetail();
   updateStat();
   goView("map");
+  slideReload();
   vb = targetVB("all"); apply();
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
 })();
